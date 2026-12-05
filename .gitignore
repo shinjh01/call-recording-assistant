@@ -1,0 +1,9 @@
+# 비밀값·개인 설정 (절대 올리지 않음)
+.env
+server/.env
+*.key
+*.pem
+oracle_n8n*
+# 개인 접속 메모 (내 서버 IP가 들어 있음)
+server/접속 방법.md
+node_modules/

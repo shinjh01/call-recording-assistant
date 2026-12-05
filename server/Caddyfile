@@ -1,0 +1,15 @@
+# PUBLIC_HOST 예: 1-2-3-4.sslip.io (IP를 그대로 가리키는 무료 도메인)
+# Caddy가 Let's Encrypt 인증서를 자동으로 받아 HTTPS로 연다.
+{$PUBLIC_HOST} {
+	# 아이폰이 보내는 Webhook만 공개 (x-api-key 인증은 n8n이 검사)
+	handle /webhook/* {
+		reverse_proxy n8n:5678
+	}
+	handle /healthz {
+		reverse_proxy n8n:5678
+	}
+	# 편집 화면·API는 외부에 열지 않는다
+	handle {
+		respond "Not found" 404
+	}
+}

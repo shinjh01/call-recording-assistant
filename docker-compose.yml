@@ -1,0 +1,32 @@
+services:
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - TZ=Asia/Seoul
+      - GENERIC_TIMEZONE=Asia/Seoul
+      # cloudflared 터널 주소. 비어 있으면 n8n이 localhost 기준 Webhook URL을 보여준다.
+      - WEBHOOK_URL=${WEBHOOK_URL:-}
+      # 편집기·Google OAuth 콜백은 바뀌지 않는 localhost로 고정
+      # (Google Cloud OAuth 클라이언트의 리디렉션 URI: http://localhost:5678/rest/oauth2-credential/callback)
+      - N8N_EDITOR_BASE_URL=http://localhost:5678
+      # Cloudflare 프록시 뒤에서 X-Forwarded-* 헤더를 신뢰
+      - N8N_PROXY_HOPS=1
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - N8N_RUNNERS_ENABLED=true
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://n8n:5678
+    depends_on:
+      - n8n
+
+volumes:
+  n8n_data:

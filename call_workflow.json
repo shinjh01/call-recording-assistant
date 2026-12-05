@@ -1,0 +1,621 @@
+{
+  "id": "callRecordFlow01",
+  "name": "통화 녹음 업무 자동화",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "call-record",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {
+          "binaryPropertyName": "file"
+        }
+      },
+      "id": "webhook-call-record",
+      "name": "통화 녹음 수신",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "5f0c2a1e-8d4b-4c7a-9e3f-c411ca11ec0d",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "callRecordApiKey",
+          "name": "x-api-key (통화 녹음 Webhook)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 아이폰 단축어가 보낸 녹음 파일을 확인하고 Gemini가 받는 MIME 형식으로 맞춘다.\nconst out = [];\nfor (const item of $input.all()) {\n  const bin = item.binary || {};\n  const key = bin.file ? 'file' : Object.keys(bin)[0];\n  if (!key) {\n    throw new Error('녹음 파일이 없습니다. multipart 필드 이름을 \"file\"로 보내거나, 요청 본문에 파일 자체를 넣어 보내세요.');\n  }\n  const f = bin[key];\n  const name = String(f.fileName || '').toLowerCase();\n  const mime = String(f.mimeType || '').toLowerCase();\n  // iOS는 .m4a를 audio/x-m4a 또는 application/octet-stream으로 보내는 경우가 많다.\n  if (name.endsWith('.m4a') || ['', 'audio/x-m4a', 'audio/m4a', 'audio/mp4a-latm', 'application/octet-stream'].includes(mime)) {\n    f.mimeType = 'audio/mp4';\n  }\n  if (!/^(audio|video)\\//.test(f.mimeType)) {\n    throw new Error('오디오 파일이 아닙니다: ' + f.mimeType);\n  }\n  out.push({\n    json: {\n      file_name: f.fileName || 'recording.m4a',\n      mime_type: f.mimeType,\n      file_size: f.fileSize || '',\n      received_at: $now.setZone('Asia/Seoul').toFormat('yyyy-MM-dd HH:mm:ss'),\n    },\n    binary: { file: f },\n  });\n}\nreturn out;"
+      },
+      "id": "code-file-check",
+      "name": "녹음 파일 확인",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "audio",
+        "operation": "analyze",
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-3.5-flash",
+          "mode": "list",
+          "cachedResultName": "models/gemini-3.5-flash"
+        },
+        "text": "=당신은 한국어 비즈니스 통화 분석 비서입니다. 첨부된 통화 녹음을 직접 듣고 분석하세요.\n오늘 날짜(한국 시간): {{ $now.setZone('Asia/Seoul').toFormat('yyyy-MM-dd (cccc)') }}\n현재 시각: {{ $now.setZone('Asia/Seoul').toISO() }}\n\n[전제]\n이 녹음은 통화 당사자 중 한 명이 자기 휴대폰으로 녹음해 보낸 것입니다. 이 사람을 \"나\"라고 부릅니다.\n당신은 \"나\"의 비서이며, 모든 요약·할 일·메일·일정은 \"나\"의 입장에서 작성합니다.\n\"나\"는 대화 맥락으로 판단하세요(예: \"여보세요, ○○입니다\"라고 전화를 받는 쪽, 상대가 이름이나 직함으로 부르는 쪽). 끝까지 불확실하면 상대에게 용건을 듣는 쪽을 \"나\"로 봅니다.\n회사·기관·병원·가게 담당자가 면접·예약·배송·합격 등을 안내하는 통화라면 \"나\"는 안내하는 담당자가 아니라 안내를 받는 사람(지원자·고객)입니다. 상대가 \"○○님\"이라고 부르는 사람이 \"나\"입니다.\n\n[작업]\n1. 통화 전체를 화자별로 빠짐없이 전사하세요. 이름을 알 수 없으면 \"화자1\", \"화자2\"로 표기하세요.\n2. 아래 스키마의 JSON 객체 하나만 출력하세요. 코드블록 표시, 설명 문장, 주석을 절대 붙이지 마세요. 첫 글자는 { 마지막 글자는 } 여야 합니다.\n\n[스키마]\n{\n  \"me\": \"전사에서 '나'에 해당하는 화자 이름\",\n  \"call_type\": \"면접 | 미팅·약속 | 업무 협의 | 예약·접수 | 배송·AS | 안내·공지 | 개인 | 기타 중 하나\",\n  \"counterpart\": \"상대방 이름·소속·직함 (알 수 없으면 \"\")\",\n  \"title\": \"통화를 대표하는 짧은 제목 (30자 이내)\",\n  \"transcript\": [ { \"speaker\": \"화자1\", \"text\": \"발화 내용\" } ],\n  \"summary\": \"통화 핵심 요약 3~5줄 (줄마다 \\n으로 구분)\",\n  \"key_info\": [ \"나중에 다시 찾아볼 구체 정보: 날짜·시간, 주소·장소, 전화번호, 금액, 담당자, 예약·주문 번호 등 (항목: 값)\" ],\n  \"action_items\": [ \"내가 해야 할 일 (기한이 있으면 함께)\" ],\n  \"prep_items\": [ \"약속·면접 전에 준비하거나 챙길 것 (준비물, 복장, 제출 서류 등)\" ],\n  \"email_needed\": false,\n  \"recipient_email\": \"\",\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"calendar_needed\": false,\n  \"event_title\": \"\",\n  \"start_time\": \"\",\n  \"end_time\": \"\",\n  \"location\": \"\",\n  \"research_needed\": false,\n  \"research_type\": \"\",\n  \"research_query\": \"\",\n  \"research_context\": \"\"\n}\n\n[판단 기준 — 보수적으로, 애매하면 false]\n- email_needed: 통화 후 \"나\"가 상대방(또는 상대가 지정한 사람)에게 메일로 보낼 일(자료 송부, 확인 요청, 일정 확정 안내, 합의 내용 정리 등)이 분명히 있으면 true. 상대방이 \"나\"에게 보내기로 한 메일만 있으면 false. \"나중에 연락드릴게요\" 같은 인사말은 false.\n- calendar_needed: 날짜(요일·\"내일\" 등 포함)가 특정된 미팅·면접·약속·예약·마감이 합의되었으면 true. \"언제 밥 한번 먹자\", \"다음에 보자\"처럼 날짜가 없는 말은 false.\n- research_needed: 아래 중 하나일 때만 true. 단순 안부·공지·이미 아는 내용이면 false.\n  · company: 면접·미팅 상대 회사/기관을 미리 알아두면 도움이 될 때 (면접이면 항상 true)\n  · restaurant: 식사·커피 약속이고 만날 장소(역·동네·건물)가 나왔을 때, 그 근처 맛집·카페 추천\n  · info: 통화 중 모르는 개념·제품·시장 정보·규정·업체 비교를 알아봐야 할 때\n\n[작성 규칙]\n- 녹음에 없는 내용을 지어내지 마세요. 모든 텍스트 값은 한국어로 씁니다.\n- recipient_email: \"나\"가 보낼 메일의 받는 사람 주소로, 통화 중 명시적으로 말한 주소만 씁니다. 없으면 \"\".\n- email_subject, email_body: email_needed가 true일 때만 작성. 반드시 \"나\"가 보내는 메일로 씁니다(상대방 입장으로 쓰지 않음). email_body는 인사-본론-맺음 구조의 정중한 비즈니스 메일이며 서명은 넣지 않습니다.\n- event_title: 앞에 유형을 붙입니다. 예) \"[면접] ○○전자 1차 면접\", \"[미팅] 김민수 과장\", \"[예약] ○○치과\", \"[마감] 견적서 제출\".\n- start_time, end_time: ISO 8601 형식, 한국 시간 +09:00 (예: 2026-12-03T14:00:00+09:00). \"내일\", \"다음 주 화요일\" 같은 표현은 위 오늘 날짜 기준으로 계산합니다. 시각 언급이 없으면 09:00. end_time 언급이 없으면 start_time + 1시간(면접은 소요 시간 언급이 없으면 1시간). calendar_needed가 false면 둘 다 \"\".\n- location: 일정 장소(주소·건물·역·화상회의 등). 없으면 \"\".\n- key_info, prep_items: 해당 없으면 빈 배열 [].\n- research_type: research_needed가 true면 company | restaurant | info 중 하나, 아니면 \"\".\n- research_query: Google 검색에 바로 쓸 검색어 1~2개(쉼표 구분). research_needed가 false면 \"\".\n- research_context: 무엇을 어떤 조건으로 조사할지 2줄 이내 (예: \"강남역 근처, 4명, 조용한 룸 일식, 1인 5만원대\" / \"○○전자 영업직 1차 면접 대비\"). research_needed가 false면 \"\".",
+        "inputType": "binary",
+        "binaryPropertyName": "file",
+        "simplify": true,
+        "options": {
+          "maxOutputTokens": 32768
+        }
+      },
+      "id": "gemini-audio-analyze",
+      "name": "Gemini 통화 분석",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        440,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "disabled": true,
+      "notes": "통화 녹음을 Gemini로 분석 (3번 실패하면 대체 모델로) — 처음엔 꺼짐: Gemini API credential 연결 후 켜기",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "return $('녹음 파일 확인').all();"
+      },
+      "id": "code-refetch-audio",
+      "name": "녹음 다시 가져오기",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "audio",
+        "operation": "analyze",
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-3.5-flash-lite",
+          "mode": "list",
+          "cachedResultName": "models/gemini-3.5-flash-lite"
+        },
+        "text": "=당신은 한국어 비즈니스 통화 분석 비서입니다. 첨부된 통화 녹음을 직접 듣고 분석하세요.\n오늘 날짜(한국 시간): {{ $now.setZone('Asia/Seoul').toFormat('yyyy-MM-dd (cccc)') }}\n현재 시각: {{ $now.setZone('Asia/Seoul').toISO() }}\n\n[전제]\n이 녹음은 통화 당사자 중 한 명이 자기 휴대폰으로 녹음해 보낸 것입니다. 이 사람을 \"나\"라고 부릅니다.\n당신은 \"나\"의 비서이며, 모든 요약·할 일·메일·일정은 \"나\"의 입장에서 작성합니다.\n\"나\"는 대화 맥락으로 판단하세요(예: \"여보세요, ○○입니다\"라고 전화를 받는 쪽, 상대가 이름이나 직함으로 부르는 쪽). 끝까지 불확실하면 상대에게 용건을 듣는 쪽을 \"나\"로 봅니다.\n회사·기관·병원·가게 담당자가 면접·예약·배송·합격 등을 안내하는 통화라면 \"나\"는 안내하는 담당자가 아니라 안내를 받는 사람(지원자·고객)입니다. 상대가 \"○○님\"이라고 부르는 사람이 \"나\"입니다.\n\n[작업]\n1. 통화 전체를 화자별로 빠짐없이 전사하세요. 이름을 알 수 없으면 \"화자1\", \"화자2\"로 표기하세요.\n2. 아래 스키마의 JSON 객체 하나만 출력하세요. 코드블록 표시, 설명 문장, 주석을 절대 붙이지 마세요. 첫 글자는 { 마지막 글자는 } 여야 합니다.\n\n[스키마]\n{\n  \"me\": \"전사에서 '나'에 해당하는 화자 이름\",\n  \"call_type\": \"면접 | 미팅·약속 | 업무 협의 | 예약·접수 | 배송·AS | 안내·공지 | 개인 | 기타 중 하나\",\n  \"counterpart\": \"상대방 이름·소속·직함 (알 수 없으면 \"\")\",\n  \"title\": \"통화를 대표하는 짧은 제목 (30자 이내)\",\n  \"transcript\": [ { \"speaker\": \"화자1\", \"text\": \"발화 내용\" } ],\n  \"summary\": \"통화 핵심 요약 3~5줄 (줄마다 \\n으로 구분)\",\n  \"key_info\": [ \"나중에 다시 찾아볼 구체 정보: 날짜·시간, 주소·장소, 전화번호, 금액, 담당자, 예약·주문 번호 등 (항목: 값)\" ],\n  \"action_items\": [ \"내가 해야 할 일 (기한이 있으면 함께)\" ],\n  \"prep_items\": [ \"약속·면접 전에 준비하거나 챙길 것 (준비물, 복장, 제출 서류 등)\" ],\n  \"email_needed\": false,\n  \"recipient_email\": \"\",\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"calendar_needed\": false,\n  \"event_title\": \"\",\n  \"start_time\": \"\",\n  \"end_time\": \"\",\n  \"location\": \"\",\n  \"research_needed\": false,\n  \"research_type\": \"\",\n  \"research_query\": \"\",\n  \"research_context\": \"\"\n}\n\n[판단 기준 — 보수적으로, 애매하면 false]\n- email_needed: 통화 후 \"나\"가 상대방(또는 상대가 지정한 사람)에게 메일로 보낼 일(자료 송부, 확인 요청, 일정 확정 안내, 합의 내용 정리 등)이 분명히 있으면 true. 상대방이 \"나\"에게 보내기로 한 메일만 있으면 false. \"나중에 연락드릴게요\" 같은 인사말은 false.\n- calendar_needed: 날짜(요일·\"내일\" 등 포함)가 특정된 미팅·면접·약속·예약·마감이 합의되었으면 true. \"언제 밥 한번 먹자\", \"다음에 보자\"처럼 날짜가 없는 말은 false.\n- research_needed: 아래 중 하나일 때만 true. 단순 안부·공지·이미 아는 내용이면 false.\n  · company: 면접·미팅 상대 회사/기관을 미리 알아두면 도움이 될 때 (면접이면 항상 true)\n  · restaurant: 식사·커피 약속이고 만날 장소(역·동네·건물)가 나왔을 때, 그 근처 맛집·카페 추천\n  · info: 통화 중 모르는 개념·제품·시장 정보·규정·업체 비교를 알아봐야 할 때\n\n[작성 규칙]\n- 녹음에 없는 내용을 지어내지 마세요. 모든 텍스트 값은 한국어로 씁니다.\n- recipient_email: \"나\"가 보낼 메일의 받는 사람 주소로, 통화 중 명시적으로 말한 주소만 씁니다. 없으면 \"\".\n- email_subject, email_body: email_needed가 true일 때만 작성. 반드시 \"나\"가 보내는 메일로 씁니다(상대방 입장으로 쓰지 않음). email_body는 인사-본론-맺음 구조의 정중한 비즈니스 메일이며 서명은 넣지 않습니다.\n- event_title: 앞에 유형을 붙입니다. 예) \"[면접] ○○전자 1차 면접\", \"[미팅] 김민수 과장\", \"[예약] ○○치과\", \"[마감] 견적서 제출\".\n- start_time, end_time: ISO 8601 형식, 한국 시간 +09:00 (예: 2026-12-03T14:00:00+09:00). \"내일\", \"다음 주 화요일\" 같은 표현은 위 오늘 날짜 기준으로 계산합니다. 시각 언급이 없으면 09:00. end_time 언급이 없으면 start_time + 1시간(면접은 소요 시간 언급이 없으면 1시간). calendar_needed가 false면 둘 다 \"\".\n- location: 일정 장소(주소·건물·역·화상회의 등). 없으면 \"\".\n- key_info, prep_items: 해당 없으면 빈 배열 [].\n- research_type: research_needed가 true면 company | restaurant | info 중 하나, 아니면 \"\".\n- research_query: Google 검색에 바로 쓸 검색어 1~2개(쉼표 구분). research_needed가 false면 \"\".\n- research_context: 무엇을 어떤 조건으로 조사할지 2줄 이내 (예: \"강남역 근처, 4명, 조용한 룸 일식, 1인 5만원대\" / \"○○전자 영업직 1차 면접 대비\"). research_needed가 false면 \"\".",
+        "inputType": "binary",
+        "binaryPropertyName": "file",
+        "simplify": true,
+        "options": {
+          "maxOutputTokens": 32768
+        }
+      },
+      "id": "gemini-audio-analyze-fallback",
+      "name": "Gemini 대체 분석",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        500
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "disabled": true,
+      "notes": "기본 모델이 붐빌 때 대신 분석 — 처음엔 꺼짐: Gemini API credential 연결 후 켜기",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gemini 응답 텍스트에서 JSON을 안전하게 꺼내고 값의 형식을 정리한다.\n// 파싱에 실패해도 멈추지 않고, 원문을 통합 리포트에 남긴다.\nconst res = $input.first().json;\nconst parts = (res.content && res.content.parts) || [];\nlet raw = parts.filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('').trim();\nif (!raw && typeof res.text === 'string') raw = res.text.trim();\nconst finish = res.finishReason || '';\n\nfunction extractJson(s) {\n  let t = s.replace(/^\\uFEFF/, '').trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  const a = t.indexOf('{');\n  const b = t.lastIndexOf('}');\n  if (!t) throw new Error('Gemini 응답이 비어 있습니다 (Gemini 노드가 꺼져 있거나 credential이 연결되지 않았을 수 있음)');\n  if (a === -1 || b <= a) throw new Error('응답에서 JSON 객체를 찾지 못했습니다');\n  t = t.slice(a, b + 1);\n  try {\n    return JSON.parse(t);\n  } catch (e) {\n    return JSON.parse(t.replace(/,\\s*([}\\]])/g, '$1')); // 끝 쉼표 보정\n  }\n}\n\nlet d = {};\nlet parseError = '';\ntry {\n  d = extractJson(raw);\n} catch (e) {\n  parseError = e.message + (finish && finish !== 'STOP' ? ' (finishReason: ' + finish + ')' : '');\n}\n\nconst str = (v) => (v === null || v === undefined ? '' : String(v).trim());\nconst bool = (v) => v === true || /^(true|yes|y|1|예|네)$/i.test(str(v));\nconst list = (v) => (Array.isArray(v) ? v.map((x) => (typeof x === 'object' ? JSON.stringify(x) : str(x))).filter(Boolean) : str(v) ? [str(v)] : []);\nconst toKst = (v) => {\n  const s = str(v);\n  if (!s) return '';\n  const dt = DateTime.fromISO(s, { zone: 'Asia/Seoul', setZone: true });\n  return dt.isValid ? dt.setZone('Asia/Seoul').toISO({ suppressMilliseconds: true }) : '';\n};\n\nlet transcript = '';\nif (Array.isArray(d.transcript)) {\n  transcript = d.transcript\n    .map((t) => (typeof t === 'string' ? t : (str(t.speaker) || '화자') + ': ' + str(t.text)))\n    .join('\\n');\n} else {\n  transcript = str(d.transcript);\n}\n\nconst notes = [];\nlet start = toKst(d.start_time);\nlet end = toKst(d.end_time);\nif (start && (!end || DateTime.fromISO(end) <= DateTime.fromISO(start))) {\n  end = DateTime.fromISO(start).plus({ hours: 1 }).setZone('Asia/Seoul').toISO({ suppressMilliseconds: true });\n}\nlet calendarNeeded = bool(d.calendar_needed);\nif (calendarNeeded && !start) {\n  calendarNeeded = false;\n  notes.push('일정 등록 건너뜀: 시작 일시를 해석하지 못함 (' + (str(d.start_time) || '값 없음') + ')');\n}\n\nlet recipient = str(d.recipient_email);\nif (recipient && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(recipient)) {\n  notes.push('메일 주소 형식이 올바르지 않아 수신자를 비움: ' + recipient);\n  recipient = '';\n}\nlet emailNeeded = bool(d.email_needed);\nif (emailNeeded && !str(d.email_body)) {\n  emailNeeded = false;\n  notes.push('후속 메일 건너뜀: 본문 초안이 비어 있음');\n}\nconst RTYPES = ['company', 'restaurant', 'info'];\nlet researchType = str(d.research_type).toLowerCase();\nif (!RTYPES.includes(researchType)) researchType = 'info';\nlet researchNeeded = bool(d.research_needed);\nif (researchNeeded && !str(d.research_query)) {\n  researchNeeded = false;\n  notes.push('자료조사 건너뜀: 조사 주제가 비어 있음');\n}\n\nconst meta = $('녹음 파일 확인').first().json;\nlet usedFallback = false;\ntry { usedFallback = $('Gemini 대체 분석').isExecuted; } catch (e) {}\nreturn [{\n  json: {\n    model: usedFallback ? 'gemini-3.5-flash-lite (대체 모델)' : 'gemini-3.5-flash',\n    me: str(d.me),\n    call_type: str(d.call_type) || '기타',\n    counterpart: str(d.counterpart),\n    title: str(d.title) || str(d.event_title) || (parseError ? '분석 실패' : '통화 요약'),\n    summary: str(d.summary),\n    transcript,\n    key_info: list(d.key_info),\n    action_items: list(d.action_items),\n    prep_items: list(d.prep_items),\n    email_needed: emailNeeded,\n    recipient_email: recipient,\n    email_subject: str(d.email_subject) || str(d.title) || '통화 관련 후속 안내',\n    email_body: str(d.email_body),\n    calendar_needed: calendarNeeded,\n    event_title: str(d.event_title) || str(d.title) || '통화 후속 일정',\n    start_time: start,\n    end_time: end,\n    location: str(d.location),\n    research_needed: researchNeeded,\n    research_type: researchNeeded ? researchType : '',\n    research_query: str(d.research_query),\n    research_context: str(d.research_context),\n    notes,\n    parse_error: parseError,\n    raw_response: parseError ? raw : '',\n    file_name: meta.file_name,\n    received_at: meta.received_at,\n  },\n}];"
+      },
+      "id": "code-parse",
+      "name": "통화 분석 결과",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "email_needed-is-true",
+              "leftValue": "={{ $('통화 분석 결과').item.json.email_needed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "if-email_needed",
+      "name": "메일 필요?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ $('통화 분석 결과').item.json.email_subject }}",
+        "emailType": "text",
+        "message": "={{ $('통화 분석 결과').item.json.email_body }}",
+        "options": {
+          "sendTo": "={{ $('통화 분석 결과').item.json.recipient_email }}"
+        }
+      },
+      "id": "gmail-followup-draft",
+      "name": "후속 메일 초안",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        200
+      ],
+      "disabled": true,
+      "notes": "\"나\"가 보낼 후속 메일을 임시보관함에 — 처음엔 꺼짐: Gmail OAuth2 연결 후 켜기",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "calendar_needed-is-true",
+              "leftValue": "={{ $('통화 분석 결과').item.json.calendar_needed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "if-calendar_needed",
+      "name": "일정 필요?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "calendar": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "start": "={{ $('통화 분석 결과').item.json.start_time }}",
+        "end": "={{ $('통화 분석 결과').item.json.end_time }}",
+        "useDefaultReminders": true,
+        "additionalFields": {
+          "summary": "={{ $('통화 분석 결과').item.json.event_title }}",
+          "location": "={{ $('통화 분석 결과').item.json.location }}",
+          "description": "={{ ($('통화 분석 결과').item.json.counterpart ? '상대: ' + $('통화 분석 결과').item.json.counterpart + '\\n\\n' : '') + $('통화 분석 결과').item.json.summary + ($('통화 분석 결과').item.json.key_info.length ? '\\n\\n중요 정보:\\n' + $('통화 분석 결과').item.json.key_info.map(x => '- ' + x).join('\\n') : '') + ($('통화 분석 결과').item.json.prep_items.length ? '\\n\\n준비할 것:\\n' + $('통화 분석 결과').item.json.prep_items.map(x => '- ' + x).join('\\n') : '') + ($('통화 분석 결과').item.json.action_items.length ? '\\n\\n할 일:\\n' + $('통화 분석 결과').item.json.action_items.map(x => '- ' + x).join('\\n') : '') }}"
+        }
+      },
+      "id": "gcal-create-event",
+      "name": "캘린더 일정 등록",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.4,
+      "position": [
+        1540,
+        200
+      ],
+      "disabled": true,
+      "notes": "내 캘린더에 일정 등록 — 처음엔 꺼짐: Calendar OAuth2 연결 + 캘린더 선택 후 켜기",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "research_needed-is-true",
+              "leftValue": "={{ $('통화 분석 결과').item.json.research_needed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "if-research_needed",
+      "name": "자료조사 필요?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-3.5-flash-lite",
+          "mode": "list",
+          "cachedResultName": "models/gemini-3.5-flash-lite"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=당신은 리서치 비서입니다. Google 검색으로 최신 정보를 찾아 핵심만 한국어로 정리하세요.\n\n조사 유형: {{ $('통화 분석 결과').item.json.research_type || 'info' }}\n검색어: {{ $('통화 분석 결과').item.json.research_query }}\n조건·맥락: {{ $('통화 분석 결과').item.json.research_context }}\n관련 일정: {{ $('통화 분석 결과').item.json.event_title }} {{ $('통화 분석 결과').item.json.start_time }} {{ $('통화 분석 결과').item.json.location }}\n\n[규칙]\n- 서론·인사 없이 바로 본론. 마크다운 기호(#, **) 없이 일반 텍스트로 씁니다.\n- 지어내지 말고, 확인 못 한 항목은 \"확인 필요\"로 적습니다. 출처가 있으면 항목 끝에 사이트명.\n- 휴대폰에서 30초 안에 읽히게 900자 이내로 압축합니다.\n\n[유형별 형식]\ncompany (면접·미팅 상대 회사):\n  1. 회사 한 줄 소개 (업종, 규모, 주력 사업)\n  2. 최근 소식 2~3개 (날짜와 함께)\n  3. 면접·미팅에서 써먹을 포인트 / 예상 질문 2~3개\n  4. 찾아가는 길 (장소가 있으면 가까운 역, 소요 시간)\nrestaurant (약속 장소 근처):\n  조건에 맞는 곳 딱 3곳. 각각 [상호 / 위치(역에서 도보 몇 분) / 대표 메뉴·가격대 / 추천 이유 / 영업시간·예약 여부]\ninfo (일반 조사):\n  1. 핵심 결론 3줄\n  2. 판단에 필요한 사실·수치 (가격, 조건, 장단점, 일정)\n  3. 다음에 확인할 것 1~2개"
+            }
+          ]
+        },
+        "builtInTools": {
+          "googleSearch": true
+        },
+        "options": {
+          "includeMergedResponse": true,
+          "maxOutputTokens": 8192
+        }
+      },
+      "id": "gemini-research",
+      "name": "Gemini 자료조사",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        1980,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "disabled": true,
+      "notes": "Google 검색 자료조사 (실패해도 리포트는 저장) — 처음엔 꺼짐: Gemini API credential 연결 후 켜기",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// 통화 요약 + 처리 결과 + 자료조사 + 전체 대화록을 하나의 메일 본문으로 합친다.\nconst a = $('통화 분석 결과').first().json;\nconst ran = (name) => {\n  try { return $(name).isExecuted ? $(name).first().json : undefined; } catch (e) { return undefined; }\n};\nconst textOf = (r) => (r ? r.mergedResponse || ((r.content && r.content.parts) || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('') : '');\n\nconst draft = a.email_needed ? ran('후속 메일 초안') : undefined;\nconst event = a.calendar_needed ? ran('캘린더 일정 등록') : undefined;\nconst researchRun = a.research_needed ? ran('Gemini 자료조사') : undefined;\nconst research = textOf(researchRun).trim();\nconst researchError = researchRun && researchRun.error ? String(researchRun.error) : '';\n\nconst L = [];\nconst subject = '[통화분석] ' + a.title;\n// 텔레그램 메시지(최대 4096자)와 전체 대화록 .txt 파일을 함께 만든다\nconst out = (fileText) => {\n  let text = L.join('\\n').trim();\n  if (text.length > 3800) text = text.slice(0, 3800) + '\\n…(길어서 잘림)';\n  text += '\\n\\n📎 전체 대화록은 아래 파일';\n  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n  const lines = esc(text).split('\\n');\n  lines[0] = '<b>' + lines[0] + '</b>';\n  text = lines.join('\\n');\n  const stamp = String(a.received_at || '').replace(/[^0-9]/g, '').slice(0, 12) || 'call';\n  return [{\n    json: { subject, tg_text: text },\n    binary: { data: { data: Buffer.from(fileText, 'utf8').toString('base64'), mimeType: 'text/plain', fileName: 'call_' + stamp + '.txt', fileExtension: 'txt' } },\n  }];\n};\nL.push('📞 ' + a.title);\nL.push('수신 시각: ' + a.received_at + '  |  파일: ' + a.file_name + (a.me ? '  |  나: ' + a.me : '') + (a.model ? '  |  분석 모델: ' + a.model : ''));\nL.push('');\nif (a.parse_error) {\n  L.push('■ 분석 오류');\n  L.push('Gemini 응답을 JSON으로 해석하지 못했습니다: ' + a.parse_error);\n  L.push('');\n  L.push('■ Gemini 원문 응답');\n  L.push(a.raw_response || '(비어 있음)');\n  return out(a.raw_response || '(비어 있음)');\n}\nL.push('유형: ' + a.call_type + (a.counterpart ? '  |  상대: ' + a.counterpart : ''));\nL.push('');\nL.push('■ 핵심 요약');\nL.push(a.summary || '(없음)');\nL.push('');\nif (a.key_info.length) {\n  L.push('■ 중요 정보');\n  L.push(a.key_info.map((x) => '- ' + x).join('\\n'));\n  L.push('');\n}\nL.push('■ 할 일');\nL.push(a.action_items.length ? a.action_items.map((x) => '- ' + x).join('\\n') : '- 없음');\nL.push('');\nif (a.prep_items.length) {\n  L.push('■ 준비할 것');\n  L.push(a.prep_items.map((x) => '- ' + x).join('\\n'));\n  L.push('');\n}\nL.push('■ 자동 처리 결과');\nL.push('- 후속 메일 초안: ' + (a.email_needed ? (draft ? 'Gmail 임시보관함에 생성 https://mail.google.com/mail/u/0/#drafts' : '생성 실패') + ' (수신자: ' + (a.recipient_email || '미지정') + ', 제목: ' + a.email_subject + ')' : '필요 없음'));\nL.push('- 캘린더 일정: ' + (a.calendar_needed ? (event ? '등록함' : '등록 실패') + ' - ' + a.event_title + ' (' + a.start_time + ' ~ ' + a.end_time + (a.location ? ', ' + a.location : '') + ')' + (event && event.htmlLink ? ' ' + event.htmlLink : '') : '필요 없음'));\nL.push('- 자료조사: ' + (a.research_needed ? (research ? '완료' : researchError ? '실패 - ' + researchError : '결과 없음') + ' (' + a.research_query + ')' : '필요 없음'));\nfor (const n of a.notes) L.push('- 참고: ' + n);\nif (research) {\n  L.push('');\n  L.push('■ 자료조사 결과');\n  L.push(research);\n}\nreturn out(a.transcript || '(전사 결과 없음)');"
+      },
+      "id": "code-report",
+      "name": "통합 리포트 작성",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "",
+        "text": "={{ $json.tg_text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "telegram-report",
+      "name": "텔레그램 리포트",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2420,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "disabled": true,
+      "notes": "요약 리포트를 내 텔레그램으로 — 처음엔 꺼짐: Telegram API credential(봇 토큰) 연결 + Chat ID 확인 후 켜기",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "sendDocument",
+        "chatId": "",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "additionalFields": {
+          "caption": "전체 대화록"
+        }
+      },
+      "id": "telegram-transcript-file",
+      "name": "텔레그램 대화록 파일",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2420,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "disabled": true,
+      "notes": "전체 대화록 .txt를 텔레그램으로 — 처음엔 꺼짐: Telegram API credential 연결 후 켜기",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "chatId": "",
+        "text": "=❌ 통화 분석 실패 (두 모델 모두 실패)\n파일: {{ $('녹음 파일 확인').first().json.file_name }}\n받은 시각: {{ $('녹음 파일 확인').first().json.received_at }}\n이유: {{ String(($json.error && ($json.error.message || $json.error.description)) || $json.error || $json.message || '알 수 없음').slice(0, 300).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\n\nGemini가 붐비는 중일 수 있어요. 잠시 뒤 녹음을 다시 보내 주세요.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "telegram-fail-alert",
+      "name": "텔레그램 실패 알림",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "disabled": true,
+      "notes": "분석이 끝내 실패하면 텔레그램 알림 — 처음엔 꺼짐: Telegram API credential 연결 후 켜기",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "통화 녹음 수신": {
+      "main": [
+        [
+          {
+            "node": "녹음 파일 확인",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "녹음 파일 확인": {
+      "main": [
+        [
+          {
+            "node": "Gemini 통화 분석",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini 통화 분석": {
+      "main": [
+        [
+          {
+            "node": "통화 분석 결과",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "녹음 다시 가져오기",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "녹음 다시 가져오기": {
+      "main": [
+        [
+          {
+            "node": "Gemini 대체 분석",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini 대체 분석": {
+      "main": [
+        [
+          {
+            "node": "통화 분석 결과",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "텔레그램 실패 알림",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "통화 분석 결과": {
+      "main": [
+        [
+          {
+            "node": "메일 필요?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "메일 필요?": {
+      "main": [
+        [
+          {
+            "node": "후속 메일 초안",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "일정 필요?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "후속 메일 초안": {
+      "main": [
+        [
+          {
+            "node": "일정 필요?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "일정 필요?": {
+      "main": [
+        [
+          {
+            "node": "캘린더 일정 등록",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "자료조사 필요?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "캘린더 일정 등록": {
+      "main": [
+        [
+          {
+            "node": "자료조사 필요?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "자료조사 필요?": {
+      "main": [
+        [
+          {
+            "node": "Gemini 자료조사",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "통합 리포트 작성",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini 자료조사": {
+      "main": [
+        [
+          {
+            "node": "통합 리포트 작성",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "통합 리포트 작성": {
+      "main": [
+        [
+          {
+            "node": "텔레그램 리포트",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "텔레그램 대화록 파일",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true
+  },
+  "meta": {
+    "n8nVersion": "3.4.1"
+  }
+}

@@ -1,0 +1,44 @@
+# 오라클 클라우드 무료 서버용 (PC를 꺼도 24시간 동작)
+# - 외부(아이폰)에는 Caddy가 HTTPS로 /webhook/* 만 공개한다.
+# - n8n 편집 화면은 서버의 127.0.0.1:5678 에만 열린다 → PC에서 SSH 터널로 접속
+#   (Google OAuth 리디렉션 URI http://localhost:5678/rest/oauth2-credential/callback 그대로 사용 가능)
+services:
+  n8n:
+    image: n8nio/n8n:3.4.1
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      - TZ=Asia/Seoul
+      - GENERIC_TIMEZONE=Asia/Seoul
+      - WEBHOOK_URL=https://${PUBLIC_HOST}/
+      - N8N_EDITOR_BASE_URL=http://localhost:5678
+      - N8N_PROXY_HOPS=1
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - N8N_RUNNERS_ENABLED=true
+      # 1GB 메모리 서버라 Node 힙을 제한하고 오래된 실행 기록을 정리
+      - NODE_OPTIONS=--max-old-space-size=640
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=336
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+  caddy:
+    image: caddy:2
+    container_name: caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - PUBLIC_HOST=${PUBLIC_HOST}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - n8n
+
+volumes:
+  n8n_data:
+  caddy_data:
